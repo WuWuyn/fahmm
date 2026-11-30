@@ -1,0 +1,2 @@
+# Experimental local API only; not a complete production dependency lock.
+Flask==3.1.2

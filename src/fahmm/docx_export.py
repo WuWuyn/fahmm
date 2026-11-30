@@ -52,6 +52,9 @@ def _table(body: ET.Element, rows: list[list[str]]) -> None:
         ET.SubElement(
             borders, _tag(edge), {_tag("val"): "single", _tag("sz"): "4", _tag("color"): "D9D9D9"}
         )
+    grid = ET.SubElement(table, _tag("tblGrid"))
+    for _ in rows[0]:
+        ET.SubElement(grid, _tag("gridCol"), {_tag("w"): str(9000 // len(rows[0]))})
     for row_index, values in enumerate(rows):
         row = ET.SubElement(table, _tag("tr"))
         for value in values:
