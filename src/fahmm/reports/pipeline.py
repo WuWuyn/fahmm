@@ -7,7 +7,9 @@ from fahmm.reports.llm import extract
 from fahmm.reports.settings import FIELDS
 
 
-def run_pipeline(paths, model, progress=lambda *args: None, cancel=None, use_gpu=False):
+def run_pipeline(
+    paths, model, progress=lambda *args: None, cancel=None, use_gpu=False, *, extract_fn=None
+):
     started = time.monotonic()
     facts = []
     warnings = []
@@ -26,7 +28,8 @@ def run_pipeline(paths, model, progress=lambda *args: None, cancel=None, use_gpu
                         raise InterruptedError("Đã hủy xử lý")
                     any_text = True
                     progress(index, len(paths), f"{name(path)} • {passage.location}")
-                    parsed, response = extract(model, chunk, use_gpu=use_gpu)
+                    extractor = extract if extract_fn is None else extract_fn
+                    parsed, response = extractor(model, chunk, use_gpu=use_gpu)
                     durations.append(response.get("eval_duration", 0))
                     tokens += response.get("eval_count", 0)
                     for f in parsed.facts:

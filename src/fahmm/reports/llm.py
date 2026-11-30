@@ -59,13 +59,29 @@ def unload(model):
     r.raise_for_status()
 
 
-def extract(model, text, use_gpu=False, timeout=900):
+def extract(model, text, use_gpu=False, timeout=900, *, base_url=None, unload_others=True):
     # Lock serializes calls from this process; the dedicated server also limits concurrency.
     with LOCK:
-        loaded = running()
+        endpoint = HOST if base_url is None else base_url
+        if base_url is None:
+            loaded = running()
+        else:
+            response = HTTP.get(endpoint + "/api/ps", timeout=5)
+            response.raise_for_status()
+            loaded = [m["name"] for m in response.json().get("models", [])]
         for active in loaded:
             if active != model:
-                unload(active)
+                if not unload_others:
+                    raise RuntimeError("A different model is already running")
+                if base_url is None:
+                    unload(active)
+                else:
+                    response = HTTP.post(
+                        endpoint + "/api/generate",
+                        json={"model": active, "keep_alive": 0},
+                        timeout=60,
+                    )
+                    response.raise_for_status()
         available = psutil.virtual_memory().available
         minimum = 350 if model in loaded else 900
         if available < minimum * 1024 * 1024:
@@ -105,7 +121,7 @@ def extract(model, text, use_gpu=False, timeout=900):
         last = None
         for attempt in range(2):
             try:
-                r = HTTP.post(HOST + "/api/chat", json=body, timeout=timeout)
+                r = HTTP.post(endpoint + "/api/chat", json=body, timeout=timeout)
                 r.raise_for_status()
                 result = r.json()
                 parsed = Extracted.model_validate_json(result["message"]["content"])

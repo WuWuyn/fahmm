@@ -7,10 +7,12 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+dist-web-preview/
 node_modules/
 target/
 /desktop/src-tauri/binaries/
 /.build/
+/desktop/.build/
 /release/
 
 # Local report models, generated artifacts and packaged applications

@@ -25,7 +25,7 @@ jobs:
           version: "0.13.8"
           python-version: "3.12"
       - name: Python tests
-        run: uv run --locked --extra legacy-qt python -m pytest -q -rs --junitxml=pytest-results.xml
+        run: uv run --locked --extra legacy-qt --with Flask==3.1.2 python -m pytest -q -rs --junitxml=pytest-results.xml
       - name: Report skipped tests
         if: always()
         run: python scripts/report_pytest_skips.py pytest-results.xml
