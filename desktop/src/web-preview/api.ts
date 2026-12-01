@@ -1,8 +1,8 @@
-export type Segment = { id: number; start: number; end: number; text: string };
+export type Segment = { speaker?: string | null; id: number; start: number; end: number; text: string };
 export type JobResult = { segments?: Segment[]; duration?: number; draft?: string; report?: string; factCount?: number; warningCount?: number };
 type JobStatus = { state: string; result?: JobResult; error?: string };
 
-async function responseJson<T>(response: Response): Promise<T> {
+export async function responseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
     if (response.status === 401) throw new Error("Phiên đã hết hạn. Hãy tạo phiên mới và tải lại dữ liệu.");
     const body = await response.json().catch(() => ({})) as { error?: string };
@@ -11,12 +11,25 @@ async function responseJson<T>(response: Response): Promise<T> {
   return await response.json() as T;
 }
 
-export async function connectSession(): Promise<boolean> {
-  try {
-    const response = await fetch("/api/session", { credentials: "same-origin", cache: "no-store" });
-    const result = await responseJson<{ ready?: boolean; mode?: string; apiVersion?: number }>(response);
-    return result.ready === true && result.mode === "local-experimental" && result.apiVersion === 3;
-  } catch { return false; }
+let sessionConnection: Promise<boolean> | null = null;
+export function connectSession(): Promise<boolean> {
+  if (!sessionConnection) {
+    sessionConnection = (async () => {
+      try {
+        const open = () => fetch("/api/session", { credentials: "same-origin", cache: "no-store" });
+        let response = await open();
+        // nginx can be ready while the backend is still verifying Whisper's large weights.
+        for (const delay of [1000, 2000, 4000, 8000, 15000]) {
+          if (![502, 503, 504].includes(response.status)) break;
+          await new Promise(resolve => setTimeout(resolve, delay));
+          response = await open();
+        }
+        const result = await responseJson<{ ready?: boolean; mode?: string; apiVersion?: number }>(response);
+        return result.ready === true && result.mode === "local-experimental" && result.apiVersion === 3;
+      } catch { return false; }
+    })().finally(() => { sessionConnection = null; });
+  }
+  return sessionConnection;
 }
 
 export async function startTranscription(audio: Blob, fileName: string): Promise<string> {

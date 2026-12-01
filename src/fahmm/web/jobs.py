@@ -348,3 +348,25 @@ class JobQueue:
                 (time.time(),),
             )
             return result.rowcount
+
+    def publish_live_transcript(self, owner_id: str, resource_id: str) -> None:
+        """Register a processed stream for the normal minutes/report/export flow."""
+        owner_id, resource_id = _id(owner_id), _id(resource_id)
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "SELECT 1 FROM jobs WHERE id=? AND owner_id=?", (resource_id, owner_id)
+            ).fetchone():
+                db.commit()
+                return
+            if (
+                db.execute("SELECT COUNT(*) FROM jobs WHERE owner_id=?", (owner_id,)).fetchone()[0]
+                >= 20
+            ):
+                raise ValueError("Session history full")
+            now = time.time()
+            db.execute(
+                "INSERT INTO jobs VALUES (?, ?, 'transcribe', ?, 'completed', ?, ?, 0, NULL)",
+                (resource_id, owner_id, resource_id, now, now),
+            )
+            db.commit()

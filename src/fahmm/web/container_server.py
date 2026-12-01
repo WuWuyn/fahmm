@@ -5,10 +5,13 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import threading
 from pathlib import Path
 
+from fahmm.web.admin import create_admin_app
 from fahmm.web.api import create_app
 from fahmm.web.engine import WebInference
+from fahmm.web.metrics import Metrics
 
 
 def verify_model_hash(model_dir: Path, expected: str) -> None:
@@ -37,7 +40,27 @@ def main() -> None:
     model = os.environ.get("FAHMM_QWEN_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
     # The directory is under a bounded tmpfs in the experimental compose file.
     with tempfile.TemporaryDirectory(prefix="fahmm-", dir="/run/fahmm") as data_root:
-        app = create_app(Path(data_root), WebInference(whisper, ollama, model), start_worker=True)
+        metrics = Metrics(
+            Path(os.environ.get("FAHMM_STATS_DIR", "/var/lib/fahmm-stats")) / "daily.sqlite3"
+        )
+        app = create_app(
+            Path(data_root),
+            WebInference(whisper, ollama, model),
+            start_worker=True,
+            metrics=metrics,
+        )
+        admin = create_admin_app(
+            metrics,
+            app.extensions["fahmm_queue"],
+            os.environ.get("FAHMM_ADMIN_TOKEN", ""),
+        )
+        threading.Thread(
+            target=serve,
+            args=(admin,),
+            kwargs={"host": "0.0.0.0", "port": 8001, "threads": 2},
+            daemon=True,
+            name="fahmm-admin",
+        ).start()
         serve(app, host="0.0.0.0", port=8000, threads=4, connection_limit=50)
 
 

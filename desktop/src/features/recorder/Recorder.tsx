@@ -25,7 +25,7 @@ type LiveStatus = {
   captureStatus: string | null; backlogSeconds: number | null;
 };
 type LiveRun = { runId: string; state: string; cursorSeconds?: number; modelId?: string; errorCode?: string | null };
-type Hypothesis = { id: number; start: number; end: number; text: string; source: "system" | "microphone"; status: "committed" | "matched" | "provisional" };
+type Hypothesis = { speaker?: string | null; id: number; start: number; end: number; text: string; source: "system" | "microphone"; status: "committed" | "matched" | "provisional" };
 
 const activeLiveStates = new Set(["starting", "running", "cancelling"]);
 const resumableLiveStates = new Set(["new", "running", "cancelled"]);
@@ -221,7 +221,7 @@ function LivePanel({ meetingId, recorderState, enabled, backendReady, selectedMo
       {hypotheses.length === 0 ? !readError && <p className="text-sm text-muted-foreground">{t("No live words saved yet.")}</p> : <ol className="mt-2 max-h-72 space-y-2 overflow-y-auto">
         {[...hypotheses].sort((first, second) => first.start - second.start || first.end - second.end || first.id - second.id).map((item) => <li key={item.id} className="min-w-0 break-words text-sm">
           <span className="text-muted-foreground">{timeLabel(item.start)} · {t(item.source === "system" ? "System audio" : "Microphone")} · {t(item.status === "provisional" ? "Tentative" : item.status === "matched" ? "Repeated observation" : "Stored, review needed")}</span>
-          <p>{item.text}</p>
+          <p>{item.speaker !== undefined && <strong>{item.speaker ? t("Speaker {label}", { label: item.speaker }) : t("Unknown speaker")} · </strong>}{item.text}</p>
         </li>)}
       </ol>}
     </div>}

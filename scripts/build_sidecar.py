@@ -39,6 +39,8 @@ def build() -> Path:
         str(BUILD),
         "--add-data",
         f"{ROOT / 'desktop' / 'protocol' / 'contract.json'};desktop/protocol",
+        "--add-data",
+        f"{ROOT / 'src' / 'fahmm' / 'speaker_model'};fahmm/speaker_model",
         "--exclude-module",
         "PySide6",
     ]

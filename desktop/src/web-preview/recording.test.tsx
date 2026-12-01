@@ -3,6 +3,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "./main";
+import { openLiveRecording } from "./liveRecording";
+
+vi.mock("./liveRecording", () => ({ openLiveRecording: vi.fn() }));
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -39,6 +42,8 @@ function setupSystemCapture(hasAudio = true) {
     ondataavailable?: (event: { data: Blob }) => void;
     onstop?: () => void;
     constructor(source: FakeStream) { recorded = source; }
+    pause() { this.state = "paused"; }
+    resume() { this.state = "recording"; }
     start() { this.state = "recording"; }
     stop() { this.state = "inactive"; this.ondataavailable?.({ data: new Blob(["audio"]) }); this.onstop?.(); }
   }
@@ -49,6 +54,33 @@ function setupSystemCapture(hasAudio = true) {
   vi.stubGlobal("URL", { createObjectURL: vi.fn(() => "blob:recording"), revokeObjectURL: vi.fn() });
   return { video, sound, mic, display, microphone, output, getDisplayMedia, getUserMedia, sources, connect, close, listeners, recorded: () => recorded };
 }
+
+it("shows speakers while recording, pauses the feed, then uses the live result for minutes", async () => {
+  setupSystemCapture();
+  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ mode: "local-experimental", ready: true, apiVersion: 3 }) })));
+  const feed = { pause: vi.fn(), abort: vi.fn(), finish: vi.fn(async () => "completed-live-job") };
+  vi.mocked(openLiveRecording).mockResolvedValue(feed);
+  const user = userEvent.setup();
+  render(<App />);
+  const checkbox = await screen.findByRole("checkbox", { name: "Phiên âm trực tiếp và phân biệt người nói" });
+  await waitFor(() => expect((checkbox as HTMLInputElement).disabled).toBe(false));
+  await user.click(checkbox);
+  await user.click(screen.getByRole("button", { name: "Bắt đầu ghi" }));
+  await screen.findByRole("button", { name: "Dừng" });
+  const onRows = vi.mocked(openLiveRecording).mock.lastCall![1];
+  act(() => onRows(["A", "B", "A"].map((speaker, id) => ({ id: id+1, start: id, end: id+1, text: "Lời thoại", speaker }))));
+  expect(screen.getAllByText("Người A")).toHaveLength(2);
+  expect(screen.getByText("Người B")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Tạo biên bản" }) as HTMLButtonElement).disabled).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Tạm dừng" }));
+  expect(feed.pause).toHaveBeenLastCalledWith(true);
+  await user.click(screen.getByRole("button", { name: "Tiếp tục" }));
+  expect(feed.pause).toHaveBeenLastCalledWith(false);
+  await user.click(screen.getByRole("button", { name: "Dừng" }));
+  await waitFor(() => expect((screen.getByRole("button", { name: "Tạo biên bản" }) as HTMLButtonElement).disabled).toBe(false));
+  expect(feed.finish).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText("Nghe bản ghi")).toBeTruthy();
+});
 
 it("records system audio without recording the selected video and stops when sharing ends", async () => {
   const fake = setupSystemCapture();
@@ -152,7 +184,7 @@ it("closes the microphone if the session is reset while permission is pending", 
   const user = userEvent.setup();
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Bắt đầu ghi" }));
-  await user.click(screen.getByRole("button", { name: "Phiên mới" }));
+  await user.click(screen.getByRole("button", { name: "Làm trống cuộc họp" }));
   await act(async () => resolveCapture({ getTracks: () => [{ stop: stopTrack }] }));
   expect(stopTrack).toHaveBeenCalledOnce();
   expect(screen.getByRole("button", { name: "Bắt đầu ghi" })).toBeTruthy();

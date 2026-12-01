@@ -1,0 +1,7 @@
+CAM++ speaker embedding model (3D-Speaker, ModelScope / Alibaba).
+Original model: https://modelscope.cn/models/iic/speech_campplus_sv_zh_en_16k-common_advanced
+ONNX conversion distributed by the sherpa-onnx project:
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models
+File: 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+SHA-256: 53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b
+Model licensed under the Apache License, Version 2.0 (LICENSE.txt).

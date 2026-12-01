@@ -32,9 +32,23 @@ _REPORT_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".txt", ".md"}
 
 
 class WebWorker:
-    def __init__(self, root: Path, queue: JobQueue, inference, minimum_free_bytes: int):
+    def __init__(
+        self,
+        root: Path,
+        queue: JobQueue,
+        inference,
+        minimum_free_bytes: int,
+        metrics=None,
+    ):
         self.root, self.queue, self.inference = root, queue, inference
         self.minimum_free_bytes = minimum_free_bytes
+        self.metrics = metrics
+
+    def finish(self, job, state: str) -> None:
+        if self.queue.finish(job.id, job.lease_token, state) and self.metrics:
+            final = self.queue.get(job.owner_id, job.id)
+            if final and final.state in {"completed", "failed", "cancelled"}:
+                self.metrics.increment(final.state)
 
     def run_once(self) -> bool:
         job = self.queue.claim()
@@ -50,11 +64,12 @@ class WebWorker:
             ):
                 (folder / "error.json").write_text(
                     json.dumps(
-                        {"error": "Không đủ RAM trống để bắt đầu xử lý."}, ensure_ascii=False
+                        {"error": "Không đủ RAM trống để bắt đầu xử lý."},
+                        ensure_ascii=False,
                     ),
                     encoding="utf-8",
                 )
-                self.queue.finish(job.id, job.lease_token, "failed")
+                self.finish(job, "failed")
                 return True
             if job.kind == "transcribe":
                 audio = next(folder.glob("audio.*"))
@@ -78,17 +93,17 @@ class WebWorker:
             else:
                 raise ValueError("Unsupported job")
             if self.queue.cancellation_requested(job.id, job.lease_token):
-                self.queue.finish(job.id, job.lease_token, "cancelled")
+                self.finish(job, "cancelled")
                 return True
             (folder / "result.json").write_text(
                 json.dumps(result, ensure_ascii=False), encoding="utf-8"
             )
-            self.queue.finish(job.id, job.lease_token, "completed")
+            self.finish(job, "completed")
         except InterruptedError:
-            self.queue.finish(job.id, job.lease_token, "cancelled")
+            self.finish(job, "cancelled")
         except Exception:
             # Backend/model errors may include private paths or meeting content.
-            self.queue.finish(job.id, job.lease_token, "failed")
+            self.finish(job, "failed")
         return True
 
 
@@ -101,6 +116,7 @@ def create_app(
     session_idle_seconds: int = 2 * 60 * 60,
     clock=time.time,
     allowed_origin: str | None = None,
+    metrics=None,
 ) -> Flask:
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -125,7 +141,7 @@ def create_app(
     )
     queue = JobQueue(root / "queue.sqlite3", max_running=1)
     sessions = Sessions(root, queue, idle_seconds=session_idle_seconds, clock=clock)
-    worker = WebWorker(root, queue, inference, minimum_free_bytes)
+    worker = WebWorker(root, queue, inference, minimum_free_bytes, metrics)
     app.extensions["fahmm_queue"] = queue
     app.extensions["fahmm_worker"] = worker
     app.extensions["fahmm_sessions"] = sessions
@@ -143,6 +159,11 @@ def create_app(
             while True:
                 threading.Event().wait(60)
                 sessions.cleanup()
+                release = getattr(inference, "release_idle_whisper", None)
+                if release:
+                    release(idle_seconds=60)
+                if metrics:
+                    metrics.prune()
 
         threading.Thread(target=sweep, daemon=True, name="fahmm-web-cleanup").start()
 
@@ -231,6 +252,8 @@ def create_app(
                     )
         owner = uuid.uuid4().hex
         sessions.create(owner)
+        if metrics:
+            metrics.increment("visits")
         session["owner"] = owner
         return jsonify(
             {
@@ -287,6 +310,8 @@ def create_app(
             except ValueError:
                 return jsonify({"error": "Hàng đợi đang bận. Vui lòng thử lại."}), 429
             accepted = True
+            if metrics:
+                metrics.increment("transcribe")
             return jsonify({"jobId": job.id}), 202
         finally:
             if not accepted:
@@ -322,6 +347,8 @@ def create_app(
             transcript.unlink()
             folder.rmdir()
             return jsonify({"error": "Hàng đợi đang bận. Vui lòng thử lại."}), 429
+        if metrics:
+            metrics.increment("minutes")
         return jsonify({"jobId": job.id}), 202
 
     @app.post("/api/reports")
@@ -408,6 +435,8 @@ def create_app(
             except ValueError:
                 return jsonify({"error": "Hàng đợi đang bận. Vui lòng thử lại."}), 429
             accepted = True
+            if metrics:
+                metrics.increment("report")
             return jsonify({"jobId": job.id}), 202
         finally:
             if not accepted:
@@ -537,4 +566,7 @@ def create_app(
             etag=False,
         )
 
+    from fahmm.web.live import register_live
+
+    register_live(app, sessions.directory, owner_id, queue, inference, minimum_free_bytes, metrics)
     return app

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "./main";
-import { connectSession, downloadJobDocument, startMinutes, startReport, startTranscription, waitForJob } from "./api";
+import { connectSession, downloadJobDocument, endSession, startMinutes, startReport, startTranscription, waitForJob } from "./api";
 
 vi.mock("./api", () => ({
   connectSession: vi.fn(async () => true),
@@ -17,6 +17,97 @@ vi.mock("./api", () => ({
 }));
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it("updates each meeting's steps only after its actual work succeeds", async () => {
+  let finish: (value: { segments: { id: number; start: number; end: number; text: string }[] }) => void = () => {};
+  vi.mocked(connectSession).mockResolvedValue(true);
+  vi.mocked(startTranscription).mockResolvedValue("transcript-job");
+  vi.mocked(startMinutes).mockResolvedValue("minutes-job");
+  vi.mocked(waitForJob)
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ draft: "# Biên bản thực tế" });
+  vi.stubGlobal("URL", { createObjectURL: vi.fn(() => "blob:document"), revokeObjectURL: vi.fn() });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const user = userEvent.setup();
+  const view = render(<App />);
+  await screen.findByText(/Đã kết nối backend thử nghiệm/);
+  const step = (name: string) => screen.getByRole("listitem", { name: new RegExp(`^${name}:`) });
+  expect(step("Thêm âm thanh").getAttribute("data-state")).toBe("current");
+  await user.upload(view.container.querySelector('input[type="file"]') as HTMLInputElement, new File(["sound"], "first.wav", { type: "audio/wav" }));
+  expect(step("Thêm âm thanh").getAttribute("data-state")).toBe("complete");
+  expect(step("Phiên âm").getAttribute("data-state")).toBe("current");
+  await user.click(screen.getByRole("button", { name: "Bắt đầu phiên âm" }));
+  expect(step("Phiên âm").getAttribute("data-state")).toBe("current");
+  await act(async () => finish({ segments: [{ id: 0, start: 0, end: 1, text: "Thông tin cuộc họp." }] }));
+  expect(step("Phiên âm").getAttribute("data-state")).toBe("complete");
+  expect(step("Tạo biên bản").getAttribute("data-state")).toBe("current");
+  await user.click(screen.getByRole("button", { name: "Tạo biên bản" }));
+  await screen.findByDisplayValue("# Biên bản thực tế");
+  expect(step("Tạo biên bản").getAttribute("data-state")).toBe("complete");
+  expect(step("Xem lại & xuất").getAttribute("data-state")).toBe("current");
+  await user.click(screen.getByRole("button", { name: "Xuất tệp TXT" }));
+  expect(step("Xem lại & xuất").getAttribute("data-state")).toBe("complete");
+  await user.clear(screen.getByRole("textbox", { name: "Đoạn phiên âm 0" }));
+  await user.type(screen.getByRole("textbox", { name: "Đoạn phiên âm 0" }), "Đã thay đổi.");
+  expect(step("Tạo biên bản").getAttribute("data-state")).toBe("current");
+  await user.click(screen.getByRole("button", { name: /Thêm cuộc họp/ }));
+  expect(step("Thêm âm thanh").getAttribute("data-state")).toBe("current");
+  await user.click(screen.getByRole("button", { name: /Cuộc họp 1/ }));
+  expect(step("Tạo biên bản").getAttribute("data-state")).toBe("current");
+});
+
+it("keeps up to four meetings isolated and allows recording while another is generating minutes", async () => {
+  let finishMinutes: (result: { draft: string }) => void = () => {};
+  vi.mocked(connectSession).mockResolvedValue(true);
+  vi.mocked(startTranscription).mockResolvedValue("transcript-1");
+  vi.mocked(startMinutes).mockResolvedValue("minutes-1");
+  vi.mocked(waitForJob)
+    .mockResolvedValueOnce({ segments: [{ id: 0, start: 0, end: 2, text: "Nội dung cuộc họp đầu." }] })
+    .mockImplementationOnce(() => new Promise(resolve => { finishMinutes = resolve; }));
+  const stop = vi.fn();
+  const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [{ stop }] });
+  class Recorder {
+    state = "inactive"; mimeType = "audio/webm";
+    ondataavailable?: (event: { data: Blob }) => void; onstop?: () => void;
+    start() { this.state = "recording"; }
+    stop() { this.state = "inactive"; this.ondataavailable?.({ data: new Blob(["audio"]) }); this.onstop?.(); }
+  }
+  vi.stubGlobal("MediaRecorder", Recorder);
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+  vi.stubGlobal("URL", { createObjectURL: vi.fn(() => "blob:meeting"), revokeObjectURL: vi.fn() });
+  const user = userEvent.setup();
+  const view = render(<App />);
+  await screen.findByText(/Đã kết nối backend thử nghiệm/);
+  const firstInput = view.container.querySelector('input[type="file"]') as HTMLInputElement;
+  await user.upload(firstInput, new File(["audio"], "first.wav", { type: "audio/wav" }));
+  await user.click(screen.getByRole("button", { name: "Bắt đầu phiên âm" }));
+  await screen.findByDisplayValue("Nội dung cuộc họp đầu.");
+  await user.click(screen.getByRole("button", { name: "Tạo biên bản" }));
+  await user.click(screen.getByRole("button", { name: /Thêm cuộc họp/ }));
+  expect(screen.getByText(/Một cuộc họp khác đang xử lý/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Bắt đầu ghi" }));
+  expect(getUserMedia).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "Dừng" }));
+  expect(await screen.findByLabelText("Nghe bản ghi")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Bắt đầu phiên âm" }) as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => finishMinutes({ draft: "# Biên bản cuộc họp đầu" }));
+  expect((screen.getByRole("button", { name: "Bắt đầu phiên âm" }) as HTMLButtonElement).disabled).toBe(false);
+  await user.click(screen.getByRole("button", { name: /Cuộc họp 1/ }));
+  expect(screen.getByDisplayValue("Nội dung cuộc họp đầu.")).toBeTruthy();
+  expect(screen.getByDisplayValue("# Biên bản cuộc họp đầu")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /Cuộc họp 2/ }));
+  expect(screen.getByLabelText("Nghe bản ghi")).toBeTruthy();
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  await user.click(screen.getByRole("button", { name: "Làm trống cuộc họp" }));
+  expect(endSession).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: /Cuộc họp 1/ }));
+  expect(screen.getByDisplayValue("# Biên bản cuộc họp đầu")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /Thêm cuộc họp/ }));
+  await user.click(screen.getByRole("button", { name: /Thêm cuộc họp/ }));
+  const nav = screen.getByRole("navigation", { name: "Các cuộc họp trong phiên" });
+  expect(within(nav).getAllByRole("button")).toHaveLength(5);
+  expect((within(nav).getByRole("button", { name: /4\/4/ }) as HTMLButtonElement).disabled).toBe(true);
+});
 
 it("connects selected audio to a transcript and then to a cited AI draft", async () => {
   vi.mocked(connectSession).mockResolvedValue(true);
