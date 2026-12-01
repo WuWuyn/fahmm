@@ -18,7 +18,7 @@ let meetingId: string | null;
 let failLiveStart: boolean;
 let liveStatus: { state: string; meetingId: string | null; runId: string | null; cursorSeconds: number; segmentCount: number; provisionalCount: number; reviewWindows: number; errorCode: string | null; captureStatus: string | null; backlogSeconds: number | null };
 let runLists: Record<string, { runId: string; state: string; cursorSeconds?: number; errorCode?: string | null }[]>;
-let words: Record<string, { id: number; start: number; end: number; text: string; source: string; status: string }[]>;
+let words: Record<string, { speaker?: string | null; id: number; start: number; end: number; text: string; source: string; status: string }[]>;
 
 function idleStatus() {
   return { state: "idle", meetingId: null, runId: null, cursorSeconds: 0, segmentCount: 0, provisionalCount: 0, reviewWindows: 0, errorCode: null, captureStatus: null, backlogSeconds: null };
@@ -145,8 +145,8 @@ it("shows the latest words in time order with source and tentative labels", asyn
   liveStatus = { ...idleStatus(), state: "running", meetingId: meetingA, runId: runA, provisionalCount: 1, reviewWindows: 1 };
   runLists[meetingA] = [{ runId: runA, state: "running" }];
   words[runA] = [
-    { id: 1, start: 8, end: 9, text: "Later words", source: "microphone", status: "provisional" },
-    { id: 2, start: 2, end: 3, text: "Earlier words", source: "system", status: "committed" },
+    { id: 1, start: 8, end: 9, text: "Later words", speaker: "B", source: "microphone", status: "provisional" },
+    { id: 2, start: 2, end: 3, text: "Earlier words", speaker: "A", source: "system", status: "committed" },
   ];
   render(<Recorder backendReady />);
   await user.click(await screen.findByRole("checkbox", { name: "Start live transcription when recording begins (experimental)" }));
@@ -155,6 +155,8 @@ it("shows the latest words in time order with source and tentative labels", asyn
   const entries = within(list).getAllByRole("listitem");
   expect(entries[0].textContent).toContain("Earlier words");
   expect(entries[0].textContent).toContain("System audio");
+  expect(entries[0].textContent).toContain("Speaker A");
+  expect(entries[1].textContent).toContain("Speaker B");
   expect(entries[1].textContent).toContain("Microphone");
   expect(entries[1].textContent).toContain("Tentative");
   await user.click(screen.getByRole("button", { name: "Stop live transcription" }));

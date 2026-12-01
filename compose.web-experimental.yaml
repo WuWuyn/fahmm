@@ -24,6 +24,8 @@ services:
       context: .
       dockerfile: docker/web-backend.Dockerfile
     image: fahmm-web-experimental-api:local
+    ports:
+      - "127.0.0.1:1447:8001"
     environment:
       FAHMM_WHISPER_DIR: /models/whisper
       # SHA-256 of model.bin from the selected desktop installation of
@@ -32,7 +34,10 @@ services:
       FAHMM_OLLAMA_URL: http://ollama:11434
       FAHMM_QWEN_MODEL: qwen3:4b-instruct-2507-q4_K_M
       FAHMM_WEB_REQUIRE_CGROUP: "1"
+      FAHMM_STATS_DIR: /var/lib/fahmm-stats
+      FAHMM_ADMIN_TOKEN: ${FAHMM_ADMIN_TOKEN:-}
     volumes:
+      - fahmm-stats:/var/lib/fahmm-stats
       - type: bind
         source: ${FAHMM_WHISPER_DIR:?Set FAHMM_WHISPER_DIR to an existing Whisper model directory}
         target: /models/whisper
@@ -61,3 +66,4 @@ services:
 
 volumes:
   fahmm-models:
+  fahmm-stats:

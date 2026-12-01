@@ -25,6 +25,7 @@ from typing import Protocol, Self
 import numpy as np
 
 from fahmm.shared_file_lock import SharedFileLock, live_meeting_lock_path, live_model_lock_path
+from fahmm.speakers import SpeakerRoster, voice_embedding, word_groups
 from fahmm.storage import CHUNK_RE, SAMPLE_RATE, SOURCES, Chunk
 
 _ID = re.compile(r"^[0-9a-f]{32}$")
@@ -231,6 +232,13 @@ class LiveCheckpoint:
                 )
             elif self.get("schema") != "5" or existing[0] != encoded:
                 raise LiveASRError("live_checkpoint_mismatch")
+        # Older completed runs remain readable through the read-only view.
+        with self.connection:
+            for table in ("segments", "hypotheses"):
+                columns = {row[1] for row in self.connection.execute(f"PRAGMA table_info({table})")}
+                if "speaker" not in columns:
+                    self.connection.execute(f"ALTER TABLE {table} ADD COLUMN speaker TEXT")
+            self.connection.execute("INSERT OR IGNORE INTO metadata VALUES ('voices', '[]')")
         if self.connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise LiveASRError("live_checkpoint_damaged")
 
@@ -274,9 +282,10 @@ class LiveCheckpoint:
                 "end": row[2] / SAMPLE_RATE,
                 "text": row[3],
                 "source": row[4],
+                "speaker": row[5],
             }
             for row in self.connection.execute(
-                "SELECT id,start_frame,end_frame,text,source FROM segments ORDER BY id"
+                "SELECT id,start_frame,end_frame,text,source,speaker FROM segments ORDER BY id"
             )
         ]
 
@@ -301,9 +310,10 @@ class LiveCheckpoint:
                 "text": row[4],
                 "source": row[5],
                 "status": row[6],
+                "speaker": row[7],
             }
             for row in self.connection.execute(
-                "SELECT id,window_start,start_frame,end_frame,text,source,status "
+                "SELECT id,window_start,start_frame,end_frame,text,source,status,speaker "
                 "FROM hypotheses ORDER BY id"
             )
         ]
@@ -328,6 +338,9 @@ class LiveCheckpoint:
         hypotheses: list[tuple[int, int, str, str, str]],
         source_info: dict,
         new_chunks: list[tuple[str, str, int, int, int, str]],
+        *,
+        speakers: dict | None = None,
+        roster: SpeakerRoster | None = None,
     ) -> None:
         if start < 0 or end <= start:
             raise ValueError("Invalid confirmed audio interval")
@@ -338,7 +351,13 @@ class LiveCheckpoint:
                 "INSERT INTO windows(start_frame,end_frame,sources_json) VALUES (?,?,?)",
                 (start, end, json.dumps(source_info, sort_keys=True)),
             )
+            if roster is not None:
+                self.connection.execute(
+                    "UPDATE metadata SET value=? WHERE key='voices'",
+                    (json.dumps(roster.snapshot()),),
+                )
             for first, last, text, source, status in hypotheses:
+                speaker = (speakers or {}).get((first, last, text, source))
                 if not (source in SOURCES and 0 <= first < last and text.strip()):
                     raise ValueError("Invalid live segment")
                 if status == "candidate":
@@ -352,16 +371,16 @@ class LiveCheckpoint:
                         status = "matched"
                     else:
                         self.connection.execute(
-                            "INSERT INTO segments(start_frame,end_frame,text,source) VALUES (?,?,?,?)",
-                            (first, last, text, source),
+                            "INSERT INTO segments(start_frame,end_frame,text,source,speaker) VALUES (?,?,?,?,?)",
+                            (first, last, text, source, speaker),
                         )
                         status = "committed"
                 elif status != "provisional":
                     raise ValueError("Invalid live hypothesis status")
                 self.connection.execute(
-                    "INSERT INTO hypotheses(window_start,start_frame,end_frame,text,source,status) "
-                    "VALUES (?,?,?,?,?,?)",
-                    (start, first, last, text, source, status),
+                    "INSERT INTO hypotheses(window_start,start_frame,end_frame,text,source,status,speaker) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (start, first, last, text, source, status, speaker),
                 )
             self.connection.executemany(
                 "INSERT INTO chunks(source,name,start_frame,frames,size,sha256) VALUES (?,?,?,?,?,?)",
@@ -558,8 +577,9 @@ class WhisperWindowModel:
                 language=None if self.language == "auto" else self.language,
                 vad_filter=True,
                 beam_size=self.beam_size,
+                word_timestamps=True,
             )
-            return [(float(item.start), float(item.end), item.text.strip()) for item in segments]
+            return list(word_groups(segments))
         except Exception as exc:
             if self.device == "cuda":
                 raise ASRRuntimeError(_cuda_error_code(exc)) from exc
@@ -611,12 +631,15 @@ def process_available(
     ):
         raise LiveASRError("live_audio_gap")
     hypotheses = []
+    embeddings = {}
+    roster = SpeakerRoster(json.loads(checkpoint.get("voices")))
     boundary_review = False
     for channel, source in enumerate(SOURCES):
         audio = stereo[:, channel]
         if not np.any(audio):
             continue
-        output = model.transcribe(_resample_mono(audio))
+        mono = _resample_mono(audio)
+        output = model.transcribe(mono)
         if cancel is not None and cancel.is_set():
             return False
         previous_near_boundary = cursor > 0 and bool(
@@ -639,9 +662,20 @@ def process_available(
                 boundary_review = True
             if previous_near_boundary and start_frame < cursor + config.overlap_frames:
                 boundary_review = True
-            hypotheses.append((start_frame, end_frame, text.strip(), source, status))
+            key = (start_frame, end_frame, text.strip(), source)
+            embeddings[key] = voice_embedding(
+                mono[max(0, round(first * 16000)) : max(0, round(last * 16000))]
+            )
+            hypotheses.append((*key, status))
     source_info["boundary_review"] = boundary_review
-    checkpoint.commit_window(cursor, end, sorted(hypotheses), source_info, list(index.new_chunks))
+    ordered = sorted(hypotheses)
+    speakers = {}
+    for first, last, text, source, _ in ordered:
+        key = (first, last, text, source)
+        speakers[key] = roster.identify(embeddings[key], learn=cursor <= (first + last) // 2 < end)
+    checkpoint.commit_window(
+        cursor, end, ordered, source_info, list(index.new_chunks), speakers=speakers, roster=roster
+    )
     index.acknowledge()
     index.cursor = end
     return True

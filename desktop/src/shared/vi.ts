@@ -1,5 +1,7 @@
 // Keys are the original English UI copy. User content and document text never pass through here.
 export const vi: Record<string, string> = {
+  "Speaker {label}": "Người {label}",
+  "Unknown speaker": "Chưa rõ người nói",
   "MEETING WORKSPACE": "KHÔNG GIAN HỌP",
   "WORKSPACE": "KHÔNG GIAN",
   "Main navigation": "Điều hướng chính",

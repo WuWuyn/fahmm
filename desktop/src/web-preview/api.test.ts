@@ -3,6 +3,20 @@ import { connectSession, startMinutes, startReport } from "./api";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it("connects when the proxy starts before Whisper verification has finished", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 502 })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ready: true, mode: "local-experimental", apiVersion: 3 }) });
+    vi.stubGlobal("fetch", fetchMock);
+    const connection = connectSession();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await connection).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
 it("rejects old or incompatible local backends during the session handshake", async () => {
   const fetchMock = vi.fn()
     .mockResolvedValueOnce({ ok: true, json: async () => ({ ready: true, mode: "local-experimental", apiVersion: 2 }) })

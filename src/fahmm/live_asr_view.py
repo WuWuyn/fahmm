@@ -148,6 +148,8 @@ class LiveASRView:
                 else f"id,start_frame,end_frame,{safe_text},source"
             )
             with closing(self._open(path)) as connection:
+                fields = {row[1] for row in connection.execute(f"PRAGMA table_info({kind})")}
+                columns += ",speaker" if "speaker" in fields else ",NULL"
                 direction = "DESC" if latest else "ASC"
                 rows = connection.execute(
                     f"SELECT {columns} FROM {kind} WHERE id>? ORDER BY id {direction} LIMIT ?",
@@ -180,6 +182,8 @@ class LiveASRView:
                         "text": row[3],
                         "source": row[4],
                     }
+                    if "speaker" in fields:
+                        item["speaker"] = row[-1]
                     if kind == "hypotheses":
                         item.update(status=row[5], windowStart=row[6] / SAMPLE_RATE)
                     item_size = len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + 1
